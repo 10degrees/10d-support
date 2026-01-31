@@ -48,6 +48,10 @@ function td_verify_api_key($request)
  */
 function td_get_updates_status($request)
 {
+    // Load WordPress update functions
+    require_once(ABSPATH . 'wp-admin/includes/update.php');
+    require_once(ABSPATH . 'wp-admin/includes/plugin.php');
+    
     // Force check for updates
     wp_update_plugins();
     wp_update_themes();
