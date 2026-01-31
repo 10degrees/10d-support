@@ -27,6 +27,7 @@ function td_register_support_maintenance_settings()
     register_setting('td_support_maintenance_group', 'td_gtmetrix_username');
     register_setting('td_support_maintenance_group', 'td_gtmetrix_api_key');
     register_setting('td_support_maintenance_group', 'td_support_report_recipient_email');
+    register_setting('td_support_maintenance_group', 'td_rest_api_key');
 }
 
 // Render the page HTML
@@ -41,6 +42,7 @@ function td_support_maintenance_page_html()
     $gtmetrix_username = get_option('td_gtmetrix_username', '');
     $gtmetrix_api_key = get_option('td_gtmetrix_api_key', '');
     $update_recipient_email = get_option('td_support_report_recipient_email', '');
+    $rest_api_key = get_option('td_rest_api_key', '');
 
     $current_user = wp_get_current_user();
     $user_email = $current_user->user_email;
@@ -96,6 +98,14 @@ function td_support_maintenance_page_html()
                         <th scope="row"><label for="td_support_report_recipient_email">Report recipient email</label></th>
                         <td>
                             <input type="email" id="td_support_report_recipient_email" name="td_support_report_recipient_email" value="<?php echo esc_attr($update_recipient_email); ?>" class="regular-text" autocomplete="off">
+                        </td>
+                    </tr>
+
+                    <tr>
+                        <th scope="row"><label for="td_rest_api_key">REST API Key</label></th>
+                        <td>
+                            <input type="text" id="td_rest_api_key" name="td_rest_api_key" value="<?php echo esc_attr($rest_api_key); ?>" class="regular-text" autocomplete="off">
+                            <p class="description">API key for accessing the REST API endpoint at: <code><?php echo esc_url(rest_url('10d-support/v1/updates')); ?></code></p>
                         </td>
                     </tr>
                 </tbody>
