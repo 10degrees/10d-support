@@ -70,11 +70,13 @@ function td_get_updates_status($request)
     
     // Check plugin updates
     $plugin_updates = get_plugin_updates();
-    $plugin_update_available = !empty($plugin_updates);
+    $plugin_update_count = count($plugin_updates);
+    $plugin_update_available = $plugin_update_count > 0;
     
     // Check theme updates
     $theme_updates = get_theme_updates();
-    $theme_update_available = !empty($theme_updates);
+    $theme_update_count = count($theme_updates);
+    $theme_update_available = $theme_update_count > 0;
     
     // Get current WordPress version
     global $wp_version;
@@ -88,9 +90,11 @@ function td_get_updates_status($request)
             ),
             'plugins' => array(
                 'update_available' => $plugin_update_available,
+                'count' => $plugin_update_count,
             ),
             'themes' => array(
                 'update_available' => $theme_update_available,
+                'count' => $theme_update_count,
             ),
         ),
         'timestamp' => current_time('mysql'),
