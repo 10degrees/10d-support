@@ -2,7 +2,7 @@
 /*
 * Plugin Name: 10 Degrees Support and Maintenance
 * Description: WordPress management and reporting for 10 Degrees support and maintenance clients.
-* Version: 1.10.2
+* Version: 1.10.3
 * Author: 10 Degrees
 * Author URI: https://www.10degrees.uk
 * Github Plugin URI: https://github.com/10degrees/10d-support-report
@@ -63,7 +63,7 @@ require_once('lib/ReportEmailer.php');
 /*
 * Carbon Squirrel
 */
-require_once('lib/CarbonSquirrel.php');
+// require_once('lib/CarbonSquirrel.php');
 
 /*
 * REST API

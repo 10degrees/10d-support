@@ -15,16 +15,3 @@ if (empty($reports)): ?>
 <?php return;
 endif; ?>
 
-<p>Available Carbon Squirrel Reports:</p>
-<ul id="td-reports-list">
-    <?php foreach ($reports as $item):
-        $name = isset($item['name']) ? $item['name'] : '';
-        $link = isset($item['download']) ? $item['download'] : ''; ?>
-        <li>
-            <a target="_blank" rel="noopener" href="<?php echo esc_url($link); ?>">
-                <?php echo esc_html($name); ?>
-            </a>
-        </li>
-    <?php endforeach; ?>
-</ul>
-<p><a href="<?php echo esc_url($refresh_url); ?>">Refresh now</a></p>

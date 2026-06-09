@@ -72,13 +72,7 @@ function td_support_maintenance_page_html()
 
             <table class="form-table" role="presentation">
                 <tbody>
-                    <tr>
-                        <th scope="row">Enable Carbon Squirrel</th>
-                        <td>
-                            <input type="checkbox" name="td_carbon_squirrel_enabled" value="1" <?php checked('1', $carbon_squirrel_enabled); ?>>
-                            <p class="description">Outputs the Carbon Squirrel script in the site head to track page carbon usage.</p>
-                        </td>
-                    </tr>
+                    
 
                     <tr>
                         <th scope="row"><label for="td_gtmetrix_username">GT Metrix Username</label></th>

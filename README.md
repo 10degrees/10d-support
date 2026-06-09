@@ -8,7 +8,6 @@ Management and reporting WordPress plugin for 10 Degrees Support and maintenance
 -   A report of the above can be emailed to one address
 -   Disables plugin and theme auto-update UI
 -   Disables full site editing
--   Adds Carbon Squirrel script into <head> when setting is toggled
 
 ## Development
 
