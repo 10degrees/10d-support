@@ -235,6 +235,7 @@ function td_run_queued_plugin_updates($payload = array())
         'updated' => 0,
         'failed' => 0,
         'summary' => 'Plugin updates completed.',
+        'failures' => array(),
     );
 
     $preflight = td_preflight_update_checks();
@@ -254,6 +255,7 @@ function td_run_queued_plugin_updates($payload = array())
 
     $plugin_transient = get_site_transient('update_plugins');
     $pending_plugins = array_keys(isset($plugin_transient->response) ? (array) $plugin_transient->response : array());
+    $installed_plugins = get_plugins();
 
     if (empty($pending_plugins)) {
         $result['summary'] = 'No pending plugin updates found.';
@@ -270,6 +272,24 @@ function td_run_queued_plugin_updates($payload = array())
 
         if (is_wp_error($upgrade_result) || $upgrade_result === false) {
             $result['failed']++;
+
+            $plugin_name = isset($installed_plugins[$plugin_file]['Name'])
+                ? $installed_plugins[$plugin_file]['Name']
+                : null;
+
+            $failure = array(
+                'plugin' => (string) $plugin_file,
+                'name' => $plugin_name,
+                'code' => 'plugin_update_failed',
+                'message' => 'Plugin update failed.',
+            );
+
+            if (is_wp_error($upgrade_result)) {
+                $failure['code'] = (string) $upgrade_result->get_error_code();
+                $failure['message'] = (string) $upgrade_result->get_error_message();
+            }
+
+            $result['failures'][] = $failure;
             continue;
         }
 
@@ -299,6 +319,7 @@ function td_run_queued_core_update($payload = array())
         'updated' => 0,
         'failed' => 0,
         'summary' => 'Core update completed.',
+        'failures' => array(),
     );
 
     $preflight = td_preflight_update_checks();
@@ -330,6 +351,12 @@ function td_run_queued_core_update($payload = array())
         $result['success'] = false;
         $result['failed'] = 1;
         $result['summary'] = 'Major core update available but not permitted for this job.';
+        $result['failures'][] = array(
+            'plugin' => 'core',
+            'name' => 'WordPress Core',
+            'code' => 'major_update_not_allowed',
+            'message' => 'Major core update available but not permitted for this job.',
+        );
         td_send_update_webhook($payload, $result);
         delete_transient($lock_key);
         return;
@@ -345,6 +372,20 @@ function td_run_queued_core_update($payload = array())
         $result['summary'] = is_wp_error($upgrade_result)
             ? $upgrade_result->get_error_message()
             : 'Core update failed.';
+
+        $failure = array(
+            'plugin' => 'core',
+            'name' => 'WordPress Core',
+            'code' => 'core_update_failed',
+            'message' => 'Core update failed.',
+        );
+
+        if (is_wp_error($upgrade_result)) {
+            $failure['code'] = (string) $upgrade_result->get_error_code();
+            $failure['message'] = (string) $upgrade_result->get_error_message();
+        }
+
+        $result['failures'][] = $failure;
     } else {
         $result['updated'] = 1;
     }
@@ -407,18 +448,24 @@ function td_send_update_webhook($payload, $result)
         $headers['X-Webhook-Token'] = $payload['webhook_token'];
     }
 
+    $body = array(
+        'success' => (bool) $result['success'],
+        'job_id' => $result['job_id'],
+        'type' => $result['type'],
+        'updated' => (int) $result['updated'],
+        'failed' => (int) $result['failed'],
+        'summary' => (string) $result['summary'],
+        'site_url' => home_url(),
+        'timestamp' => current_time('mysql'),
+    );
+
+    if (!empty($result['failures']) && is_array($result['failures'])) {
+        $body['failures'] = array_values($result['failures']);
+    }
+
     wp_remote_post($payload['webhook_url'], array(
         'timeout' => 20,
         'headers' => $headers,
-        'body' => wp_json_encode(array(
-            'success' => (bool) $result['success'],
-            'job_id' => $result['job_id'],
-            'type' => $result['type'],
-            'updated' => (int) $result['updated'],
-            'failed' => (int) $result['failed'],
-            'summary' => (string) $result['summary'],
-            'site_url' => home_url(),
-            'timestamp' => current_time('mysql'),
-        )),
+        'body' => wp_json_encode($body),
     ));
 }
