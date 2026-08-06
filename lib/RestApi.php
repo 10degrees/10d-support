@@ -6,11 +6,27 @@
 // Hook to register REST API routes
 add_action('rest_api_init', 'td_register_updates_endpoint');
 
+// Background update hooks
+add_action('td_support_run_plugin_updates', 'td_run_queued_plugin_updates', 10, 1);
+add_action('td_support_run_core_update', 'td_run_queued_core_update', 10, 1);
+
 function td_register_updates_endpoint()
 {
     register_rest_route('10d-support/v1', '/updates', array(
         'methods' => 'GET',
         'callback' => 'td_get_updates_status',
+        'permission_callback' => 'td_verify_api_key',
+    ));
+
+    register_rest_route('10d-support/v1', '/updates/plugins/queue', array(
+        'methods' => 'POST',
+        'callback' => 'td_queue_plugin_updates',
+        'permission_callback' => 'td_verify_api_key',
+    ));
+
+    register_rest_route('10d-support/v1', '/updates/core/queue', array(
+        'methods' => 'POST',
+        'callback' => 'td_queue_core_update',
         'permission_callback' => 'td_verify_api_key',
     ));
 }
@@ -99,4 +115,310 @@ function td_get_updates_status($request)
         ),
         'timestamp' => current_time('mysql'),
     ), 200);
+}
+
+/**
+ * Queue all pending plugin updates to run in the background.
+ */
+function td_queue_plugin_updates($request)
+{
+    $lock_key = 'td_support_plugin_updates_lock';
+    $existing_lock = get_transient($lock_key);
+
+    if (!empty($existing_lock)) {
+        return new WP_REST_Response(array(
+            'success' => false,
+            'summary' => 'A plugin update run is already queued or in progress.',
+            'job_id' => isset($existing_lock['job_id']) ? $existing_lock['job_id'] : null,
+        ), 409);
+    }
+
+    $preflight = td_preflight_update_checks();
+    if (is_wp_error($preflight)) {
+        return new WP_REST_Response(array(
+            'success' => false,
+            'summary' => $preflight->get_error_message(),
+        ), 400);
+    }
+
+    $job_id = wp_generate_uuid4();
+    $payload = array(
+        'job_id' => $job_id,
+        'requested_at' => current_time('mysql'),
+        'webhook_url' => esc_url_raw((string) $request->get_param('webhook_url')),
+        'webhook_token' => sanitize_text_field((string) $request->get_param('webhook_token')),
+    );
+
+    set_transient($lock_key, array('job_id' => $job_id), 15 * MINUTE_IN_SECONDS);
+    $scheduled = wp_schedule_single_event(time() + 10, 'td_support_run_plugin_updates', array($payload));
+
+    if ($scheduled === false || is_wp_error($scheduled)) {
+        delete_transient($lock_key);
+        return new WP_REST_Response(array(
+            'success' => false,
+            'summary' => 'Unable to queue plugin updates at this time.',
+        ), 500);
+    }
+
+    return new WP_REST_Response(array(
+        'success' => true,
+        'summary' => 'Plugin updates queued.',
+        'job_id' => $job_id,
+    ), 202);
+}
+
+/**
+ * Queue a WordPress core update to run in the background.
+ */
+function td_queue_core_update($request)
+{
+    $lock_key = 'td_support_core_update_lock';
+    $existing_lock = get_transient($lock_key);
+
+    if (!empty($existing_lock)) {
+        return new WP_REST_Response(array(
+            'success' => false,
+            'summary' => 'A core update run is already queued or in progress.',
+            'job_id' => isset($existing_lock['job_id']) ? $existing_lock['job_id'] : null,
+        ), 409);
+    }
+
+    $preflight = td_preflight_update_checks();
+    if (is_wp_error($preflight)) {
+        return new WP_REST_Response(array(
+            'success' => false,
+            'summary' => $preflight->get_error_message(),
+        ), 400);
+    }
+
+    $job_id = wp_generate_uuid4();
+    $allow_major = rest_sanitize_boolean($request->get_param('allow_major'));
+
+    $payload = array(
+        'job_id' => $job_id,
+        'requested_at' => current_time('mysql'),
+        'allow_major' => $allow_major,
+        'webhook_url' => esc_url_raw((string) $request->get_param('webhook_url')),
+        'webhook_token' => sanitize_text_field((string) $request->get_param('webhook_token')),
+    );
+
+    set_transient($lock_key, array('job_id' => $job_id), 15 * MINUTE_IN_SECONDS);
+    $scheduled = wp_schedule_single_event(time() + 10, 'td_support_run_core_update', array($payload));
+
+    if ($scheduled === false || is_wp_error($scheduled)) {
+        delete_transient($lock_key);
+        return new WP_REST_Response(array(
+            'success' => false,
+            'summary' => 'Unable to queue core updates at this time.',
+        ), 500);
+    }
+
+    return new WP_REST_Response(array(
+        'success' => true,
+        'summary' => 'Core update queued.',
+        'job_id' => $job_id,
+        'allow_major' => $allow_major,
+    ), 202);
+}
+
+/**
+ * Worker: run pending plugin updates and continue after failures.
+ */
+function td_run_queued_plugin_updates($payload = array())
+{
+    $lock_key = 'td_support_plugin_updates_lock';
+
+    $result = array(
+        'job_id' => isset($payload['job_id']) ? $payload['job_id'] : null,
+        'type' => 'plugins',
+        'success' => true,
+        'updated' => 0,
+        'failed' => 0,
+        'summary' => 'Plugin updates completed.',
+    );
+
+    $preflight = td_preflight_update_checks();
+    if (is_wp_error($preflight)) {
+        $result['success'] = false;
+        $result['summary'] = $preflight->get_error_message();
+        td_send_update_webhook($payload, $result);
+        delete_transient($lock_key);
+        return;
+    }
+
+    require_once(ABSPATH . 'wp-admin/includes/update.php');
+    require_once(ABSPATH . 'wp-admin/includes/plugin.php');
+    require_once(ABSPATH . 'wp-admin/includes/class-wp-upgrader.php');
+
+    wp_update_plugins();
+
+    $plugin_transient = get_site_transient('update_plugins');
+    $pending_plugins = array_keys(isset($plugin_transient->response) ? (array) $plugin_transient->response : array());
+
+    if (empty($pending_plugins)) {
+        $result['summary'] = 'No pending plugin updates found.';
+        td_send_update_webhook($payload, $result);
+        delete_transient($lock_key);
+        return;
+    }
+
+    $skin = new Automatic_Upgrader_Skin();
+    $upgrader = new Plugin_Upgrader($skin);
+
+    foreach ($pending_plugins as $plugin_file) {
+        $upgrade_result = $upgrader->upgrade($plugin_file);
+
+        if (is_wp_error($upgrade_result) || $upgrade_result === false) {
+            $result['failed']++;
+            continue;
+        }
+
+        $result['updated']++;
+    }
+
+    if ($result['failed'] > 0) {
+        $result['success'] = false;
+        $result['summary'] = 'Plugin updates completed with some failures.';
+    }
+
+    td_send_update_webhook($payload, $result);
+    delete_transient($lock_key);
+}
+
+/**
+ * Worker: run a pending core update.
+ */
+function td_run_queued_core_update($payload = array())
+{
+    $lock_key = 'td_support_core_update_lock';
+
+    $result = array(
+        'job_id' => isset($payload['job_id']) ? $payload['job_id'] : null,
+        'type' => 'core',
+        'success' => true,
+        'updated' => 0,
+        'failed' => 0,
+        'summary' => 'Core update completed.',
+    );
+
+    $preflight = td_preflight_update_checks();
+    if (is_wp_error($preflight)) {
+        $result['success'] = false;
+        $result['summary'] = $preflight->get_error_message();
+        td_send_update_webhook($payload, $result);
+        delete_transient($lock_key);
+        return;
+    }
+
+    require_once(ABSPATH . 'wp-admin/includes/update.php');
+    require_once(ABSPATH . 'wp-admin/includes/class-wp-upgrader.php');
+
+    wp_version_check();
+    $core_updates = get_core_updates(array('dismissed' => false));
+
+    if (empty($core_updates) || empty($core_updates[0]) || $core_updates[0]->response !== 'upgrade') {
+        $result['summary'] = 'No pending core update found.';
+        td_send_update_webhook($payload, $result);
+        delete_transient($lock_key);
+        return;
+    }
+
+    $offer = $core_updates[0];
+    $allow_major = !empty($payload['allow_major']);
+
+    if (!$allow_major && td_is_major_update(get_bloginfo('version'), $offer->current)) {
+        $result['success'] = false;
+        $result['failed'] = 1;
+        $result['summary'] = 'Major core update available but not permitted for this job.';
+        td_send_update_webhook($payload, $result);
+        delete_transient($lock_key);
+        return;
+    }
+
+    $skin = new Automatic_Upgrader_Skin();
+    $upgrader = new Core_Upgrader($skin);
+    $upgrade_result = $upgrader->upgrade($offer);
+
+    if (is_wp_error($upgrade_result) || $upgrade_result === false) {
+        $result['success'] = false;
+        $result['failed'] = 1;
+        $result['summary'] = is_wp_error($upgrade_result)
+            ? $upgrade_result->get_error_message()
+            : 'Core update failed.';
+    } else {
+        $result['updated'] = 1;
+    }
+
+    td_send_update_webhook($payload, $result);
+    delete_transient($lock_key);
+}
+
+/**
+ * Shared update safety checks.
+ */
+function td_preflight_update_checks()
+{
+    if (file_exists(ABSPATH . '.maintenance')) {
+        return new WP_Error('maintenance_mode', 'Updates are blocked because WordPress is in maintenance mode.');
+    }
+
+    require_once(ABSPATH . 'wp-admin/includes/file.php');
+
+    $fs_method = get_filesystem_method();
+    if ($fs_method !== 'direct') {
+        return new WP_Error('filesystem_credentials_required', 'Updates are blocked because filesystem credentials are required.');
+    }
+
+    if (!WP_Filesystem()) {
+        return new WP_Error('filesystem_unavailable', 'Updates are blocked because the WordPress filesystem API could not initialize.');
+    }
+
+    return true;
+}
+
+/**
+ * Returns true when a core update changes the major/minor series.
+ */
+function td_is_major_update($current_version, $target_version)
+{
+    $current_parts = explode('.', (string) $current_version);
+    $target_parts = explode('.', (string) $target_version);
+
+    $current_major_minor = implode('.', array_slice($current_parts, 0, 2));
+    $target_major_minor = implode('.', array_slice($target_parts, 0, 2));
+
+    return version_compare($target_major_minor, $current_major_minor, '>');
+}
+
+/**
+ * Sends async completion payload to external webhook.
+ */
+function td_send_update_webhook($payload, $result)
+{
+    if (empty($payload['webhook_url'])) {
+        return;
+    }
+
+    $headers = array(
+        'Content-Type' => 'application/json',
+    );
+
+    if (!empty($payload['webhook_token'])) {
+        $headers['X-Webhook-Token'] = $payload['webhook_token'];
+    }
+
+    wp_remote_post($payload['webhook_url'], array(
+        'timeout' => 20,
+        'headers' => $headers,
+        'body' => wp_json_encode(array(
+            'success' => (bool) $result['success'],
+            'job_id' => $result['job_id'],
+            'type' => $result['type'],
+            'updated' => (int) $result['updated'],
+            'failed' => (int) $result['failed'],
+            'summary' => (string) $result['summary'],
+            'site_url' => home_url(),
+            'timestamp' => current_time('mysql'),
+        )),
+    ));
 }
