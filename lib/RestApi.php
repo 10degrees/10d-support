@@ -3,6 +3,8 @@
 * REST API Endpoint for Update Status
 */
 
+require_once __DIR__ . '/ExactPlugin.php';
+
 // Hook to register REST API routes
 add_action('rest_api_init', 'td_register_updates_endpoint');
 
@@ -12,6 +14,17 @@ add_action('td_support_run_core_update', 'td_run_queued_core_update', 10, 1);
 
 function td_register_updates_endpoint()
 {
+    register_rest_route('10d-support/v1', '/updates/plugins/exact/(?P<run>[a-f0-9-]{36})', [
+        'methods' => 'GET', 'permission_callback' => 'td_verify_api_key',
+        'callback' => function ($request) {
+            $record = get_option('td_exact_run_' . $request['run']);
+            return new WP_REST_Response($record ?: ['state' => 'unknown'], $record ? 200 : 404);
+        },
+    ]);
+    register_rest_route('10d-support/v1', '/updates/plugins/exact', [
+        'methods' => 'POST', 'callback' => 'td_exact_plugin', 'permission_callback' => 'td_verify_api_key',
+    ]);
+
     register_rest_route('10d-support/v1', '/updates', array(
         'methods' => 'GET',
         'callback' => 'td_get_updates_status',
@@ -100,6 +113,7 @@ function td_get_updates_status($request)
     return new WP_REST_Response(array(
         'success' => true,
         'data' => array(
+            'inventory' => td_inventory_items(),
             'core' => array(
                 'current_version' => $wp_version,
                 'update_available' => $core_update_available,
@@ -226,6 +240,19 @@ function td_queue_core_update($request)
  */
 function td_run_queued_plugin_updates($payload = array())
 {
+    if (!add_option('td_update_execution_lock', 'locked', '', false)) {
+        td_send_update_webhook($payload, ['job_id' => $payload['job_id'] ?? null, 'type' => 'plugins', 'success' => false, 'updated' => 0, 'failed' => 0, 'summary' => 'Another update is in progress.']);
+        return;
+    }
+    try {
+        td_run_queued_plugin_updates_locked($payload);
+    } finally {
+        delete_option('td_update_execution_lock');
+    }
+}
+
+function td_run_queued_plugin_updates_locked($payload)
+{
     $lock_key = 'td_support_plugin_updates_lock';
 
     $result = array(
@@ -264,13 +291,17 @@ function td_run_queued_plugin_updates($payload = array())
         return;
     }
 
-    $skin = new Automatic_Upgrader_Skin();
-    $upgrader = new Plugin_Upgrader($skin);
-
+    $held = 0;
     foreach ($pending_plugins as $plugin_file) {
+        if (get_option(td_licence_key($plugin_file))) {
+            $held++;
+            continue;
+        }
+        $skin = new WP_Ajax_Upgrader_Skin();
+        $upgrader = new Plugin_Upgrader($skin);
         $upgrade_result = $upgrader->upgrade($plugin_file);
 
-        if (is_wp_error($upgrade_result) || $upgrade_result === false) {
+        if ($upgrade_result !== true || $skin->get_errors()->has_errors()) {
             $result['failed']++;
 
             $plugin_name = isset($installed_plugins[$plugin_file]['Name'])
@@ -284,11 +315,11 @@ function td_run_queued_plugin_updates($payload = array())
                 'message' => 'Plugin update failed.',
             );
 
-            if (is_wp_error($upgrade_result)) {
-                $failure['code'] = (string) $upgrade_result->get_error_code();
-                $failure['message'] = (string) $upgrade_result->get_error_message();
-            }
+            $failure = array_merge($failure, td_upgrade_error($upgrade_result, $skin, $upgrader));
 
+            if (in_array($failure['code'], ['license_expired', 'licence_expired'], true)) {
+                update_option(td_licence_key($plugin_file), true, false);
+            }
             $result['failures'][] = $failure;
             continue;
         }
@@ -301,6 +332,7 @@ function td_run_queued_plugin_updates($payload = array())
         $result['summary'] = 'Plugin updates completed with some failures.';
     }
 
+    if ($held) $result['summary'] .= ' Skipped plugins with existing licence holds: ' . $held . '.';
     td_send_update_webhook($payload, $result);
     delete_transient($lock_key);
 }
@@ -309,6 +341,19 @@ function td_run_queued_plugin_updates($payload = array())
  * Worker: run a pending core update.
  */
 function td_run_queued_core_update($payload = array())
+{
+    if (!add_option('td_update_execution_lock', 'locked', '', false)) {
+        td_send_update_webhook($payload, ['job_id' => $payload['job_id'] ?? null, 'type' => 'core', 'success' => false, 'updated' => 0, 'failed' => 0, 'summary' => 'Another update is in progress.']);
+        return;
+    }
+    try {
+        td_run_queued_core_update_locked($payload);
+    } finally {
+        delete_option('td_update_execution_lock');
+    }
+}
+
+function td_run_queued_core_update_locked($payload)
 {
     $lock_key = 'td_support_core_update_lock';
 

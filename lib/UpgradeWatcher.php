@@ -13,6 +13,7 @@ function td_remember_current_wp_version($upgrader_object, $hook_extra)
     if (!empty($hook_extra['type']) && $hook_extra['type'] === 'core') {
         update_option('td_prev_wp_version', get_bloginfo('version'));
     }
+    return $upgrader_object;
 }
 add_filter('upgrader_pre_install', 'td_remember_current_wp_version', 10, 2);
 
@@ -23,7 +24,7 @@ function td_plugin_upgrade_completed($upgrader_object, $options)
 
         $allUpdates = get_option('td_plugin_update_log') ?: [];
 
-        foreach ($options['plugins'] as $plugin) {
+        foreach ($options['plugins'] ?? (isset($options['plugin']) ? [$options['plugin']] : []) as $plugin) {
             $pluginFolderPath = plugin_dir_path(plugin_dir_path(__DIR__));
             $pluginPath = $pluginFolderPath . $plugin;
             $pluginData = get_plugin_data($pluginPath);
