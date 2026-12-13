@@ -34,6 +34,21 @@ function td_inventory_row($id, $name, $version, $active, $available, $known) {
 // Only allow diagnostic codes and locally defined explanations across the site boundary.
 function td_upgrade_error($result, $skin, $upgrader = null) {
     $errors = is_wp_error($result) ? $result : $skin->get_errors();
+    foreach (['copy_failed_pclzip' => 'PclZip', 'copy_failed_ziparchive' => 'ZipArchive'] as $code => $engine) {
+        if (!in_array($code, $errors->get_error_codes(), true)) continue;
+        $entry = $errors->get_error_data($code);
+        $role = 'package file';
+        if (is_string($entry)) {
+            $ext = strtolower(pathinfo($entry, PATHINFO_EXTENSION));
+            $roles = ['php'=>'PHP file', 'js'=>'JavaScript file', 'css'=>'stylesheet',
+                'json'=>'JSON file', 'mo'=>'translation file', 'po'=>'translation file'];
+            $role = $roles[$ext] ?? $role;
+        }
+        return ['code'=>$code, 'message'=>sprintf(
+            'Unpacking with %s: WordPress could not write a %s in its upgrade working directory. Installation had not started.',
+            $engine, $role
+        )];
+    }
     $known = ['download_failed' => 'Package download failed.', 'no_package' => 'No package was offered.',
         'incompatible_archive' => 'The archive could not be unpacked.', 'mkdir_failed' => 'Directory creation failed.',
         'copy_failed' => 'Copying files failed.', 'fs_unavailable' => 'Filesystem unavailable.',
