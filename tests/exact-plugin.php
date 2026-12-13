@@ -26,7 +26,11 @@ class WP_Ajax_Upgrader_Skin {
 }
 class Plugin_Upgrader {
     function __construct($skin) {}
-    function upgrade($file) {
+    function bulk_upgrade($files) {
+        expect($files, ['demo/demo.php']);
+        return [$files[0] => $this->upgrade($files[0])];
+    }
+    private function upgrade($file) {
         $GLOBALS['calls']++;
         if ($GLOBALS['mode'] === 'licence') return false;
         $GLOBALS['version'] = '2';
@@ -45,6 +49,7 @@ function get_option($key, $default = null) { return $GLOBALS['options'][$key] ??
 function update_option($key,$v) { $GLOBALS['options'][$key]=$v; }
 function delete_option($key) { unset($GLOBALS['options'][$key]); }
 function get_transient($key) { return false; }
+function td_builtin_health() { return true; }
 function wp_is_file_mod_allowed($context) { return true; }
 function is_multisite() { return false; }
 function td_preflight_update_checks() { return true; }

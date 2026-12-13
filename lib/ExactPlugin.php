@@ -13,7 +13,7 @@ function td_inventory_items() {
         $themes[] = td_inventory_row((string) $id, $theme->get('Name'), $theme->get('Version'), get_stylesheet() === $id, $offer['new_version'] ?? null, isset($offers->no_update[$id]));
     }
     return ['site' => untrailingslashit(home_url()), 'plugins' => $plugins, 'themes' => $themes,
-        'exact_supported' => !is_multisite() && wp_is_file_mod_allowed('plugin') && has_filter('td_exact_checkpoint') && has_filter('td_exact_health')];
+        'exact_supported' => !is_multisite() && wp_is_file_mod_allowed('plugin') && (get_option('td_exact_backup_policy') || (has_filter('td_exact_checkpoint') && has_filter('td_exact_health')))];
 }
 
 function td_licence_key($file) {
@@ -76,8 +76,10 @@ function td_exact_plugin($request) {
         $record['state'] = 'busy';
     } else {
         try {
-            $record = array_merge($record, td_apply_exact_plugin($p));
+            $outcome = td_apply_exact_plugin($p);
+            $record = array_merge(get_option($key), $outcome);
         } catch (Throwable $e) {
+            $record = get_option($key);
             $record['state'] = 'unknown';
         }
         update_option($key, $record);
@@ -94,11 +96,22 @@ function td_apply_exact_plugin($p) {
     require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
     if (is_multisite() || get_transient('td_support_plugin_updates_lock') || get_transient('td_support_core_update_lock'))
         return ['state' => 'busy'];
-    if (!wp_is_file_mod_allowed('plugin') || is_wp_error(td_preflight_update_checks()) || !has_filter('td_exact_checkpoint') || !has_filter('td_exact_health'))
-        return ['state' => 'safeguard_unavailable'];
-    $checkpoint = apply_filters('td_exact_checkpoint', null, $p['run']);
-    if (!is_string($checkpoint) || !preg_match('/^[a-zA-Z0-9_-]{1,100}$/D', $checkpoint) || apply_filters('td_exact_health', false, $p['run']) !== true)
-        return ['state' => 'safeguard_unavailable'];
+    if (!wp_is_file_mod_allowed('plugin') || is_wp_error(td_preflight_update_checks()))
+        return ['state' => 'safeguard_unavailable', 'code' => 'filesystem_preflight'];
+    $policy = get_option('td_exact_backup_policy');
+    $evidence = [];
+    if ($policy) {
+        $evidence = td_backup_evidence($policy, $p['plugin'] ?? '', $p['installed'] ?? '', $p['available'] ?? '', time());
+        if (!$evidence) return ['state'=>'safeguard_unavailable', 'code'=>'restore_point_not_approved'];
+        $checkpoint = $evidence['checkpoint'];
+    } else {
+        if (!has_filter('td_exact_checkpoint') || !has_filter('td_exact_health')) return ['state'=>'safeguard_unavailable','code'=>'no_restore_policy'];
+        $checkpoint = apply_filters('td_exact_checkpoint', null, $p['run']);
+        if (!is_string($checkpoint) || !preg_match('/^[a-zA-Z0-9_-]{1,100}$/D', $checkpoint)) return ['state'=>'safeguard_unavailable','code'=>'checkpoint_unavailable'];
+    }
+    $health = td_builtin_health();
+    if ($health === true && !$policy) $health = apply_filters('td_exact_health', false, $p['run']);
+    if ($health !== true) return $evidence + ['state'=>'safeguard_unavailable','code'=>is_string($health) ? $health : 'baseline_unhealthy'];
     wp_clean_plugins_cache(true);
     wp_update_plugins();
     $file = $p['plugin'] ?? '';
@@ -111,19 +124,36 @@ function td_apply_exact_plugin($p) {
     if (get_option(td_licence_key($file)) && ($p['reassess'] ?? false) !== true)
         return ['state' => 'licence_blocked', 'code' => 'license_expired', 'message' => 'Previously confirmed licence blocker.'];
     if (empty($offer->package)) return ['state' => 'review', 'code' => 'no_package', 'message' => 'The vendor offered a version without an installable package.'];
+    if ($policy) {
+        if (get_option('td_exact_backup_policy') !== $policy || !td_backup_evidence($policy, $file, $installed, $offer->new_version, time()))
+            return ['state'=>'safeguard_unavailable','code'=>'restore_point_changed'];
+        if ($policy['mode'] === 'manual' && !add_option('td_checkpoint_used_'.$policy['approval'], 'used', '', false))
+            return ['state'=>'safeguard_unavailable','code'=>'manual_approval_used'];
+    }
+    // Keep restore evidence available to a read-only reconciliation even on a fatal error.
+    $key = 'td_exact_run_' . $p['run'];
+    update_option($key, get_option($key) + $evidence + ['checkpoint'=>$checkpoint, 'baseline_healthy'=>true]);
     $skin = new WP_Ajax_Upgrader_Skin();
     $upgrader = new Plugin_Upgrader($skin);
-    $result = $upgrader->upgrade($file);
+    // Core's dashboard AJAX updater uses this API with exactly one basename.
+    // Unlike upgrade(), it preserves active plugins without a reactivation redirect.
+    $results = $upgrader->bulk_upgrade([$file]);
+    $result = is_array($results) ? ($results[$file] ?? false) : false;
     wp_clean_plugins_cache(false);
     $version = get_plugins()[$file]['Version'] ?? null;
     $active = is_plugin_active($file);
-    $details = ['checkpoint' => $checkpoint, 'observed' => $version, 'active' => $active];
-    if ($result !== true || $skin->get_errors()->has_errors()) {
+    $details = $evidence + ['checkpoint' => $checkpoint, 'observed' => $version, 'active' => $active];
+    if ((!is_array($result) && $result !== true) || $skin->get_errors()->has_errors()) {
         $error = td_upgrade_error($result, $skin, $upgrader);
         if (in_array($error['code'], ['license_expired','licence_expired'], true)) update_option(td_licence_key($file), true, false);
         return $details + $error + ['state' => $version === $installed && $active === $p['active'] && in_array($error['code'], ['license_expired','licence_expired'], true) ? 'licence_blocked' : 'review'];
     }
-    $healthy = apply_filters('td_exact_health', false, $p['run']) === true;
+    $health = td_builtin_health();
+    if ($health === true && !$policy) $health = apply_filters('td_exact_health', false, $p['run']);
+    $healthy = $health === true;
+    if ($version !== $p['available']) $details['code'] = 'installed_version_mismatch';
+    if ($active !== $p['active']) $details['code'] = 'activation_changed';
+    if (!$healthy) $details['code'] = is_string($health) ? $health : 'post_update_unhealthy';
     if ($version === $p['available'] && $healthy && $active === $p['active']) delete_option(td_licence_key($file));
     return $details + ['healthy' => $healthy, 'state' => $version === $p['available'] && $active === $p['active'] && $healthy ? 'verified' : 'review'];
 }

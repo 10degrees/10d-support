@@ -4,6 +4,7 @@
 */
 
 require_once __DIR__ . '/ExactPlugin.php';
+require_once __DIR__ . '/ExactSafeguards.php';
 
 // Hook to register REST API routes
 add_action('rest_api_init', 'td_register_updates_endpoint');
@@ -15,14 +16,14 @@ add_action('td_support_run_core_update', 'td_run_queued_core_update', 10, 1);
 function td_register_updates_endpoint()
 {
     register_rest_route('10d-support/v1', '/updates/plugins/exact/(?P<run>[a-f0-9-]{36})', [
-        'methods' => 'GET', 'permission_callback' => 'td_verify_api_key',
+        'methods' => 'GET', 'permission_callback' => 'td_verify_exact_key',
         'callback' => function ($request) {
             $record = get_option('td_exact_run_' . $request['run']);
             return new WP_REST_Response($record ?: ['state' => 'unknown'], $record ? 200 : 404);
         },
     ]);
     register_rest_route('10d-support/v1', '/updates/plugins/exact', [
-        'methods' => 'POST', 'callback' => 'td_exact_plugin', 'permission_callback' => 'td_verify_api_key',
+        'methods' => 'POST', 'callback' => 'td_exact_plugin', 'permission_callback' => 'td_verify_exact_key',
     ]);
 
     register_rest_route('10d-support/v1', '/updates', array(
@@ -110,10 +111,12 @@ function td_get_updates_status($request)
     // Get current WordPress version
     global $wp_version;
     
-    return new WP_REST_Response(array(
+    $challenge = $request->get_param('td_check');
+    $response = new WP_REST_Response(array(
         'success' => true,
         'data' => array(
             'inventory' => td_inventory_items(),
+            'td_check' => is_string($challenge) && wp_is_uuid($challenge, 4) ? $challenge : null,
             'core' => array(
                 'current_version' => $wp_version,
                 'update_available' => $core_update_available,
@@ -129,6 +132,8 @@ function td_get_updates_status($request)
         ),
         'timestamp' => current_time('mysql'),
     ), 200);
+    $response->header('Cache-Control', 'private, no-store, max-age=0');
+    return $response;
 }
 
 /**
@@ -513,4 +518,9 @@ function td_send_update_webhook($payload, $result)
         'headers' => $headers,
         'body' => wp_json_encode($body),
     ));
+}
+
+function td_verify_exact_key($request) {
+    $stored = get_option('td_rest_api_key', '');
+    return is_string($stored) && $stored !== '' && hash_equals($stored, (string) $request->get_header('X-API-Key'));
 }
