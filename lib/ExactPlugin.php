@@ -1,6 +1,6 @@
 <?php
 
-function td_inventory_items() {
+function td_inventory_items($protocol = null) {
     $plugins = $themes = [];
     $offers = td_recent_offers('update_plugins');
     foreach (get_plugins() as $id => $plugin) {
@@ -13,7 +13,7 @@ function td_inventory_items() {
         $themes[] = td_inventory_row((string) $id, $theme->get('Name'), $theme->get('Version'), get_stylesheet() === $id, $offer['new_version'] ?? null, isset($offers->no_update[$id]));
     }
     return ['site' => untrailingslashit(home_url()), 'plugins' => $plugins, 'themes' => $themes,
-        'exact_supported' => !is_multisite() && wp_is_file_mod_allowed('plugin') && (get_option('td_exact_backup_policy') || (has_filter('td_exact_checkpoint') && has_filter('td_exact_health')))];
+        'exact_protocol' => 2, 'exact_supported' => (string) $protocol === '2' && !is_multisite() && wp_is_file_mod_allowed('plugin')];
 }
 
 function td_licence_key($file) {
@@ -76,6 +76,7 @@ function td_exact_plugin($request) {
     $id = $p['run'] ?? '';
     if (!is_string($id) || !wp_is_uuid($id, 4) || ($p['site'] ?? '') !== untrailingslashit(home_url()))
         return new WP_REST_Response(['state' => 'rejected'], 400);
+    if (($p['protocol'] ?? null) !== 2) return new WP_REST_Response(['run'=>$id, 'state'=>'selection_changed'], 200);
     $key = 'td_exact_run_' . $id;
     $fingerprint = hash('sha256', wp_json_encode([$p['site'], $p['plugin'] ?? null, $p['installed'] ?? null, $p['available'] ?? null, $p['active'] ?? null, $p['reassess'] ?? false]));
     $record = ['run' => $id, 'fingerprint' => $fingerprint, 'state' => 'unknown'];
@@ -113,20 +114,6 @@ function td_apply_exact_plugin($p) {
         return ['state' => 'busy'];
     if (!wp_is_file_mod_allowed('plugin') || is_wp_error(td_preflight_update_checks()))
         return ['state' => 'safeguard_unavailable', 'code' => 'filesystem_preflight'];
-    $policy = get_option('td_exact_backup_policy');
-    $evidence = [];
-    if ($policy) {
-        $evidence = td_backup_evidence($policy, $p['plugin'] ?? '', $p['installed'] ?? '', $p['available'] ?? '', time());
-        if (!$evidence) return ['state'=>'safeguard_unavailable', 'code'=>'restore_point_not_approved'];
-        $checkpoint = $evidence['checkpoint'];
-    } else {
-        if (!has_filter('td_exact_checkpoint') || !has_filter('td_exact_health')) return ['state'=>'safeguard_unavailable','code'=>'no_restore_policy'];
-        $checkpoint = apply_filters('td_exact_checkpoint', null, $p['run']);
-        if (!is_string($checkpoint) || !preg_match('/^[a-zA-Z0-9_-]{1,100}$/D', $checkpoint)) return ['state'=>'safeguard_unavailable','code'=>'checkpoint_unavailable'];
-    }
-    $health = td_builtin_health();
-    if ($health === true && !$policy) $health = apply_filters('td_exact_health', false, $p['run']);
-    if ($health !== true) return $evidence + ['state'=>'safeguard_unavailable','code'=>is_string($health) ? $health : 'baseline_unhealthy'];
     wp_clean_plugins_cache(true);
     wp_update_plugins();
     $file = $p['plugin'] ?? '';
@@ -139,15 +126,6 @@ function td_apply_exact_plugin($p) {
     if (get_option(td_licence_key($file)) && ($p['reassess'] ?? false) !== true)
         return ['state' => 'licence_blocked', 'code' => 'license_expired', 'message' => 'Previously confirmed licence blocker.'];
     if (empty($offer->package)) return ['state' => 'review', 'code' => 'no_package', 'message' => 'The vendor offered a version without an installable package.'];
-    if ($policy) {
-        if (get_option('td_exact_backup_policy') !== $policy || !td_backup_evidence($policy, $file, $installed, $offer->new_version, time()))
-            return ['state'=>'safeguard_unavailable','code'=>'restore_point_changed'];
-        if ($policy['mode'] === 'manual' && !add_option('td_checkpoint_used_'.$policy['approval'], 'used', '', false))
-            return ['state'=>'safeguard_unavailable','code'=>'manual_approval_used'];
-    }
-    // Keep restore evidence available to a read-only reconciliation even on a fatal error.
-    $key = 'td_exact_run_' . $p['run'];
-    update_option($key, get_option($key) + $evidence + ['checkpoint'=>$checkpoint, 'baseline_healthy'=>true]);
     $skin = new WP_Ajax_Upgrader_Skin();
     $upgrader = new Plugin_Upgrader($skin);
     // Core's dashboard AJAX updater uses this API with exactly one basename.
@@ -157,18 +135,15 @@ function td_apply_exact_plugin($p) {
     wp_clean_plugins_cache(false);
     $version = get_plugins()[$file]['Version'] ?? null;
     $active = is_plugin_active($file);
-    $details = $evidence + ['checkpoint' => $checkpoint, 'observed' => $version, 'active' => $active];
+    $details = ['observed' => $version, 'active' => $active];
     if ((!is_array($result) && $result !== true) || $skin->get_errors()->has_errors()) {
         $error = td_upgrade_error($result, $skin, $upgrader);
         if (in_array($error['code'], ['license_expired','licence_expired'], true)) update_option(td_licence_key($file), true, false);
         return $details + $error + ['state' => $version === $installed && $active === $p['active'] && in_array($error['code'], ['license_expired','licence_expired'], true) ? 'licence_blocked' : 'review'];
     }
-    $health = td_builtin_health();
-    if ($health === true && !$policy) $health = apply_filters('td_exact_health', false, $p['run']);
-    $healthy = $health === true;
-    if ($version !== $p['available']) $details['code'] = 'installed_version_mismatch';
+    if ($version !== $offer->new_version) $details['code'] = 'installed_version_mismatch';
     if ($active !== $p['active']) $details['code'] = 'activation_changed';
-    if (!$healthy) $details['code'] = is_string($health) ? $health : 'post_update_unhealthy';
-    if ($version === $p['available'] && $healthy && $active === $p['active']) delete_option(td_licence_key($file));
-    return $details + ['healthy' => $healthy, 'state' => $version === $p['available'] && $active === $p['active'] && $healthy ? 'verified' : 'review'];
+    if (isset($details['code'])) return $details + ['state'=>'review'];
+    delete_option(td_licence_key($file));
+    return $details + ['state'=>'verified'];
 }

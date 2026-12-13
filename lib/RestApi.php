@@ -4,7 +4,6 @@
 */
 
 require_once __DIR__ . '/ExactPlugin.php';
-require_once __DIR__ . '/ExactSafeguards.php';
 
 // Hook to register REST API routes
 add_action('rest_api_init', 'td_register_updates_endpoint');
@@ -115,7 +114,7 @@ function td_get_updates_status($request)
     $response = new WP_REST_Response(array(
         'success' => true,
         'data' => array(
-            'inventory' => td_inventory_items(),
+            'inventory' => td_inventory_items($request->get_param('td_exact')),
             'td_check' => is_string($challenge) && wp_is_uuid($challenge, 4) ? $challenge : null,
             'core' => array(
                 'current_version' => $wp_version,

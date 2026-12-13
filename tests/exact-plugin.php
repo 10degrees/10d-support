@@ -49,20 +49,17 @@ function get_option($key, $default = null) { return $GLOBALS['options'][$key] ??
 function update_option($key,$v) { $GLOBALS['options'][$key]=$v; }
 function delete_option($key) { unset($GLOBALS['options'][$key]); }
 function get_transient($key) { return false; }
-function td_builtin_health() { return true; }
 function wp_is_file_mod_allowed($context) { return true; }
 function is_multisite() { return false; }
 function td_preflight_update_checks() { return true; }
 function is_wp_error($value) { return false; }
-function has_filter($key) { return $GLOBALS['mode'] !== 'disabled'; }
-function apply_filters($key,$v,$run) { return $key === 'td_exact_checkpoint' ? 'fixture-backup' : $GLOBALS['mode'] !== 'unhealthy' || $GLOBALS['version'] === '1'; }
 function wp_clean_plugins_cache($v) {}
 function wp_update_plugins() {}
 function get_plugins() { return ['demo/demo.php'=>['Version'=>$GLOBALS['version']]]; }
 function get_site_transient($key) { return (object)['last_checked'=>time(),'response'=>['demo/demo.php'=>(object)['new_version'=>'2','package'=>'fixture']]]; }
 function is_plugin_active($file) { return false; }
 function request_fixture($id,$changes=[]) {
-    $payload = $changes + ['run'=>sprintf('00000000-0000-4000-8000-%012d',$id),'site'=>home_url(),'plugin'=>'demo/demo.php','installed'=>'1','available'=>'2','active'=>false];
+    $payload = $changes + ['protocol'=>2, 'run'=>sprintf('00000000-0000-4000-8000-%012d',$id),'site'=>home_url(),'plugin'=>'demo/demo.php','installed'=>'1','available'=>'2','active'=>false];
     return td_exact_plugin(new class($payload) {
         function __construct(private $payload) {}
         function get_json_params() { return $this->payload; }
@@ -72,12 +69,12 @@ function expect($actual,$expected) { if ($actual !== $expected) throw new Runtim
 expect(request_fixture(1,['plugin'=>'other'])['state'],'selection_changed');
 expect(request_fixture(2,['available'=>'3'])['state'],'selection_changed');
 expect(request_fixture(3,['site'=>'https://other.invalid'])['state'],'rejected');
-$mode='disabled'; expect(request_fixture(4)['state'],'safeguard_unavailable');
+expect(request_fixture(4,['protocol'=>1])['state'],'selection_changed');
 $options['td_update_execution_lock']='other';
 expect(request_fixture(5)['state'],'busy'); unset($options['td_update_execution_lock']);
 expect($calls,0);
 $mode='licence'; expect(request_fixture(6)['code'],'license_expired');
 $mode='ok'; expect(request_fixture(9)['state'],'licence_blocked'); expect(request_fixture(7,['reassess'=>true])['state'],'verified'); expect(request_fixture(7,['reassess'=>true])['state'],'verified');
 expect(request_fixture(7,['available'=>'3'])['state'],'rejected'); expect($calls,2);
-$version='1'; $mode='unhealthy'; expect(request_fixture(8)['state'],'review');
+$version='1'; expect(request_fixture(8,['active'=>true])['state'],'selection_changed');
 echo "Exact plugin synthetic endpoint checks passed.\n";
